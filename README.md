@@ -31,6 +31,7 @@ cl-repo test --system middleware-rate-limit
 
 ## Changes
 
+- 0.1.1: a burst admits all N when SECONDS/N is not a whole number of µs (#2). The stored TAT is now in 1/N µs ticks: upgrade instances that share a store together.
 - 0.1.0: `rate-limit-handler` ([middleware-protocol#5](https://github.com/egao1980/middleware-protocol/issues/5)).
 
 ## License

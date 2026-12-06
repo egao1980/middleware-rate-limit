@@ -70,8 +70,8 @@
          (h (make-handler '(rate-limit-handler clack-handler)
                           :app #'%app :rate-limit '(2 10) :rate-limit-clock #'%clock
                           :rate-limit-store store :rate-limit-prefix "rl:")))
-    ;; TAT 15 s, in microseconds: the next token comes at t = 10.
-    (cache:cache-put store "rl:10.0.0.1:2/10" "15000000")
+    ;; TAT 15 s, in 1/2 µs ticks: the next token comes at t = 10.
+    (cache:cache-put store "rl:10.0.0.1:2/10" "30000000")
     (ok (= 429 (%status h)))
     (setf *now* 10)
     (ok (= 200 (%status h)))))
@@ -100,3 +100,34 @@
   (ok (signals (make-instance 'rate-limit-handler :rate-limit '(5 -1)) 'type-error))
   (ok (signals (make-instance 'rate-limit-handler :rate-limit 5) 'type-error))
   (ok (make-instance 'rate-limit-handler :rate-limit nil)))
+
+;;; middleware-rate-limit#2: SECONDS / N not a whole number of µs. The TAT
+;;; was rounded up on every write, so a burst at one clock reading got N-1.
+
+(deftest-parametrize burst-admits-exactly-n
+    ((n seconds now)
+     (3 2 1000)
+     (7 3 1000)
+     (9 1 1000)
+     (3 1 0)
+     (6 7 1000)
+     (3000 1 1000)
+     (7 1 1000.1234567d0))
+  (let ((*now* now)
+        (h (%handler :rate-limit (list n seconds))))
+    (ok (every (lambda (s) (= s 200)) (loop repeat n collect (%status h)))
+        (format nil "(~D ~D): all ~D admitted" n seconds n))
+    (ok (= 429 (%status h)) (format nil "(~D ~D): request ~D refused" n seconds (1+ n)))))
+
+(deftest odd-ratio-refills-on-the-exact-interval
+  ;; (3 2): one token every 2/3 s, on the dot.
+  (let ((*now* 1000)
+        (h (%handler :rate-limit '(3 2))))
+    (ok (equal '(200 200 200 429) (loop repeat 4 collect (%status h))))
+    (setf *now* (+ 1000 2/3))
+    (ok (equal '(200 429) (loop repeat 2 collect (%status h))) "one token at 2/3 s")
+    (setf *now* (+ 1000 4/3))
+    (ok (equal '(200 429) (loop repeat 2 collect (%status h))) "one more at 4/3 s")
+    (setf *now* 1100)
+    (ok (equal '(200 200 200 429) (loop repeat 4 collect (%status h)))
+        "a full period later: N again, never more")))
