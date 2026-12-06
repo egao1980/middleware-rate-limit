@@ -113,8 +113,11 @@
      (6 7 1000)
      (3000 1 1000)
      (7 1 1000.1234567d0))
-  (let ((*now* now)
-        (h (%handler :rate-limit (list n seconds))))
+  ;; The store's TTLs run on the virtual clock too: at (3000 1) the first
+  ;; entries live 1/3000 s, less than a slow machine takes per request.
+  (let* ((*now* now)
+         (h (%handler :rate-limit (list n seconds)
+                      :rate-limit-store (cache:make-in-memory-ttl-cache :clock #'%clock))))
     (ok (every (lambda (s) (= s 200)) (loop repeat n collect (%status h)))
         (format nil "(~D ~D): all ~D admitted" n seconds n))
     (ok (= 429 (%status h)) (format nil "(~D ~D): request ~D refused" n seconds (1+ n)))))
