@@ -1,4 +1,4 @@
-;;;; middleware-rate-limit 0.1.0: RATE-LIMIT-HANDLER, request rate limits as
+;;;; middleware-rate-limit 0.1.1: RATE-LIMIT-HANDLER, request rate limits as
 ;;;; token buckets on cache-protocol, with the limits and the refusals decided
 ;;;; on policy-protocol (rule rules-and-logic; brief: cl-stack
 ;;;; docs/capabilities/middleware.md). The bucket arithmetic, header
@@ -66,8 +66,10 @@
 ;;;; BUCKETS (GCRA, the token bucket as one number)
 ;;;;
 ;;;;   A limit (N SECONDS) for key K is kept in the store under
-;;;;   PREFIX K ":" N "/" SECONDS as the theoretical arrival time TAT, integer
-;;;;   microseconds on the clock (a store may give it back as text: parsed).
+;;;;   PREFIX K ":" N "/" SECONDS as the theoretical arrival time TAT, an
+;;;;   integer count of 1/N microseconds on the clock, so T is a whole number
+;;;;   of them and a burst at one clock reading admits exactly N (a store may
+;;;;   give it back as text: parsed).
 ;;;;   With NOW the clock reading and T = SECONDS / N:
 ;;;;     tat = max(stored TAT or NOW, NOW); new = tat + T
 ;;;;     allowed when new - NOW <= SECONDS; then TAT := new (CACHE-CAS, so
@@ -246,31 +248,33 @@ A bad value: RATE-LIMIT-STATE-ERROR, restart CONTINUE (NIL)."
                :report "Start from a full bucket."
                nil)))))
 
-(defun %take (store key limit period now-us)
-  "Take one token from the bucket (LIMIT PERIOD) under KEY at NOW-US → a BUCKET."
-  (let ((period-us (* period 1000000))
-        (interval (/ (* period 1000000) limit)))
-    (flet ((secs (us) (max 0 (ceiling us 1000000))))
+(defun %take (store key limit period clock)
+  "Take one token from the bucket (LIMIT PERIOD) under KEY at CLOCK (seconds)
+→ a BUCKET. Times are kept in ticks of 1/LIMIT µs, so T = PERIOD * 10^6 ticks."
+  (let* ((us-ticks limit)
+         (now (floor (* clock 1000000 us-ticks)))
+         (interval (* period 1000000))
+         (period-ticks (* interval limit)))
+    (flet ((secs (ticks) (max 0 (ceiling ticks (* 1000000 us-ticks)))))
       (loop
         (let* ((stored (cache-protocol:cache-get store key))
-               (tat (max (or (%stored-tat key stored) now-us) now-us))
+               (tat (max (or (%stored-tat key stored) now) now))
                (new (+ tat interval)))
-          (when (> (- new now-us) period-us)
+          (when (> (- new now) period-ticks)
             (return (make-instance 'bucket :limit limit :period period :allowed-p nil
                                            :remaining 0
-                                           :reset (secs (- tat now-us))
-                                           :retry-after (max 1 (secs (- new now-us period-us))))))
-          (let ((new-us (ceiling new)))
-            (when (handler-case
-                      (progn (cache-protocol:cache-cas store key stored new-us
-                                                       :ttl (/ (- new-us now-us) 1000000))
-                             t)
-                    ;; Another request moved the bucket first: read it again.
-                    (cache-protocol:cache-cas-mismatch () nil))
-              (return (make-instance 'bucket :limit limit :period period :allowed-p t
-                                             :remaining (floor (- period-us (- new now-us))
-                                                               interval)
-                                             :reset (secs (- new now-us)))))))))))
+                                           :reset (secs (- tat now))
+                                           :retry-after (max 1 (secs (- new now period-ticks))))))
+          (when (handler-case
+                    (progn (cache-protocol:cache-cas store key stored new
+                                                     :ttl (/ (- new now) (* 1000000 us-ticks)))
+                           t)
+                  ;; Another request moved the bucket first: read it again.
+                  (cache-protocol:cache-cas-mismatch () nil))
+            (return (make-instance 'bucket :limit limit :period period :allowed-p t
+                                           :remaining (floor (- period-ticks (- new now))
+                                                             interval)
+                                           :reset (secs (- new now))))))))))
 
 ;;; The decision
 
@@ -324,12 +328,12 @@ A bad value: RATE-LIMIT-STATE-ERROR, restart CONTINUE (NIL)."
 (defun %take-buckets (handler key limits)
   "Take a token from each limit's bucket, in order, up to the first empty one."
   (let ((store (rate-limit-handler-store handler))
-        (now-us (floor (* (funcall (rate-limit-handler-clock handler)) 1000000))))
+        (clock (funcall (rate-limit-handler-clock handler))))
     (loop for (n seconds) in limits
           for bucket = (%take store
                               (format nil "~A~A:~D/~D"
                                       (rate-limit-handler-prefix handler) key n seconds)
-                              n seconds now-us)
+                              n seconds clock)
           collect bucket
           until (not (bucket-allowed-p bucket)))))
 

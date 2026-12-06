@@ -1,5 +1,5 @@
 (defsystem "middleware-rate-limit"
-  :version "0.1.0"
+  :version "0.1.1"
   :description "middleware-protocol mixin RATE-LIMIT-HANDLER: token-bucket rate limits on cache-protocol, limits decided on policy-protocol, 429 with Retry-After"
   :author "egao1980"
   :license "MIT"
