@@ -1,7 +1,7 @@
 (defsystem "middleware-rate-limit"
   :version "0.1.1"
   :description "middleware-protocol mixin RATE-LIMIT-HANDLER: token-bucket rate limits on cache-protocol, limits decided on policy-protocol, 429 with Retry-After"
-  :author "egao1980"
+  :author "Nikolai Matiushev"
   :license "MIT"
   :depends-on ((:version "middleware-protocol" "0.4.0")
                (:version "middleware-backend-clack" "0.2.0")
